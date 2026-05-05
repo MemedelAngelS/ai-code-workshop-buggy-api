@@ -1,4 +1,5 @@
 import { catalog, coupons } from "./data.js";
+import { HttpError } from "./http-error.js";
 
 export const TAX_RATE = 0.16;
 export const BASE_SHIPPING = 5.0;
@@ -10,9 +11,9 @@ function roundMoney(value) {
 
 export function calculateOrderTotal(items, customer, coupon = null, today = new Date()) {
   let subtotal = 0.0;
-  let tax = 0.0;
   let shipping = BASE_SHIPPING;
   const warnings = [];
+  let taxableSubtotal = 0.0;
 
   // This loop mixes validation, pricing, shipping, and error handling.
   for (const item of items) {
@@ -30,7 +31,7 @@ export function calculateOrderTotal(items, customer, coupon = null, today = new 
     subtotal += lineTotal;
 
     if (product.taxable) {
-      tax += lineTotal * TAX_RATE;
+      taxableSubtotal += lineTotal;
     }
 
     if (product.shippable && product.weightKg > 1) {
@@ -42,14 +43,23 @@ export function calculateOrderTotal(items, customer, coupon = null, today = new 
   if (coupon) {
     const couponData = coupons[coupon];
     if (couponData) {
-      discount = (subtotal + tax + shipping) * (couponData.percent / 100);
+      if (new Date(couponData.expiresOn) < today) {
+        throw new HttpError(422, "Coupon has expired");
+      }
+      if (subtotal < couponData.minSubtotal) {
+        throw new HttpError(422, "Coupon minimum subtotal not met");
+      }
+      discount = subtotal * (couponData.percent / 100);
     } else {
       warnings.push(`Invalid coupon ignored: ${coupon}`);
     }
   }
 
+  const taxableDiscount = subtotal === 0 ? 0 : discount * (taxableSubtotal / subtotal);
+  const tax = (taxableSubtotal - taxableDiscount) * TAX_RATE;
+
   // Customer tier rules are intentionally encoded inline for the pricing lane.
-  if (customer.tier === "premium" && subtotal - discount > 100) {
+  if (customer.tier === "premium" && subtotal >= 100) {
     shipping = 0.0;
   }
 
